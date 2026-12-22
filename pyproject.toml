@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "vlogcut"
+description = "Cut silences and pick the best take from talking-head video, using WhisperX word timings"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10,<3.14"
+dependencies = ["numpy", "whisperx>=3.8"]
+dynamic = ["version"]
+
+[project.urls]
+Source = "https://github.com/paulosouza9/vlogcut"
+
+[project.scripts]
+vlogcut = "vlogcut.cli:main"
+
+[tool.hatch.version]
+path = "src/vlogcut/__init__.py"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
