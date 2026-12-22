@@ -113,37 +113,60 @@ def transcribe(paths, args):
     for p in paths:
         audio = whisperx.load_audio(p)
         ws = run(audio, 0.0)
-        # Second pass: Whisper drops repeated phrases (retakes!) inside a chunk. Any gap between words that
-        # contains real speech energy is re-transcribed on its own, with ~2.5 s of lead-in, and spliced in
-        # when that finds more words.
+        # Second pass: Whisper drops repeated phrases (retakes!) inside a chunk.
         db, thr, _, _ = envelope(audio, sr)
         dur = len(audio) / sr
-        repaired, i = 0, 0
-        while i < len(ws) - 1 and repaired <= 40:
-            g0, g1 = ws[i]["end"], ws[i + 1]["start"]
-            sound = 0.0
-            if g1 - g0 >= 0.6:
-                sound = sum(e - s for s, e in runs_above(db, thr, g0 + 0.05, g1 - 0.05, min_len=0.15))
-            if sound < 0.35:
-                i += 1
-                continue
-            j = i
-            while j > 0 and ws[i]["end"] - ws[j - 1]["start"] <= 2.5:
-                j -= 1
-            a = max(0.0, ws[j]["start"] - 0.15, ws[j - 1]["end"] if j > 0 else 0.0)
-            b = min(dur, ws[i + 1]["end"] + 0.1, ws[i + 2]["start"] if i + 2 < len(ws) else dur)
-            new = [w for w in run(audio[int(a * sr):int(b * sr)], a) if w["start"] >= a - 0.01 and w["end"] <= b + 0.05]
-            old_n = i + 2 - j                                  # words j..i+1 are the ones in the window
-            if len(new) > old_n:
-                ws = ws[:j] + new + ws[i + 2:]
-                repaired += 1
-                i = j + len(new)
-            else:
-                i += 1
+        ws, repaired = repair_gaps(ws, lambda a, b, audio=audio: run(audio[int(a * sr):int(b * sr)], a), db, thr, dur)
         res[p] = {"segments": [{"words": ws}], "gap_repairs": repaired}
         print(f"  transcribed {os.path.basename(p)}: {len(ws)} words, {repaired} hidden-speech gap(s) recovered",
               flush=True)
     return res
+
+
+def repair_gaps(ws, listen, db, thr, dur):
+    """Fill gaps between words that contain real speech energy; returns (words, gaps filled).
+
+    listen(a, b) transcribes a..b seconds. Each gap is heard again with ~2.5 s of lead-in, which also corrects the
+    words around it. When that finds nothing new, the gap is heard on its own: with the lead-in, Whisper can drop
+    the repeated phrase a second time.
+    """
+    repaired, i = 0, 0
+    while i < len(ws) - 1 and repaired <= 40:
+        g0, g1 = ws[i]["end"], ws[i + 1]["start"]
+        runs = runs_above(db, thr, g0 + 0.05, g1 - 0.05, min_len=0.15) if g1 - g0 >= 0.6 else []
+        if sum(e - s for s, e in runs) < 0.35:
+            i += 1
+            continue
+        j = i
+        while j > 0 and ws[i]["end"] - ws[j - 1]["start"] <= 2.5:
+            j -= 1
+        a = max(0.0, ws[j]["start"] - 0.15, ws[j - 1]["end"] if j > 0 else 0.0)
+        b = min(dur, ws[i + 1]["end"] + 0.1, ws[i + 2]["start"] if i + 2 < len(ws) else dur)
+        new = [w for w in listen(a, b) if w["start"] >= a - 0.01 and w["end"] <= b + 0.05]
+        new = drop_edge_echoes(new, ws, j, i + 1)
+        if len(new) > i + 2 - j:                               # words j..i+1 are the ones in the window
+            ws = ws[:j] + new + ws[i + 2:]
+            repaired += 1
+            i = j + len(new)
+            continue
+        a, b = max(g0, runs[0][0] - 0.2), min(g1, runs[-1][1] + 0.2)
+        new = [w for w in listen(a, b) if w["start"] >= a - 0.01 and w["end"] <= b + 0.05]
+        if new:
+            ws = ws[:i + 1] + new + ws[i + 1:]
+            repaired += 1
+        i += 1 + len(new)
+    return ws, repaired
+
+
+def drop_edge_echoes(new, ws, first, last):
+    """A window over words first..last can catch the tail of the word before it or the start of the one after."""
+    def same(x, y):
+        return norm(x["word"]) == norm(y["word"])
+    if new and first > 0 and same(new[0], ws[first - 1]) and not same(new[0], ws[first]):
+        new = new[1:]
+    if len(new) > 1 and last + 1 < len(ws) and same(new[-1], ws[last + 1]) and same(new[-2], ws[last]):
+        new = new[:-1]
+    return new
 
 
 def flat_words(aligned):

@@ -132,3 +132,29 @@ def test_full_run_with_a_stand_in_transcriber(tmp_path, monkeypatch):
         fh.write(b"\0")
     cli.main([str(clip), "--out", str(out)])
     assert len(calls) == 2, "a changed clip is transcribed again"
+
+
+def test_a_take_whisper_drops_twice_is_still_found():
+    line = "Today I want to show you how I edit all of my videos."
+    first, middle, last = (speak((t, line), word=0.2) for t in (0, 4, 8))
+    db, thr = loudness([*first, *middle, *last], 12)
+
+    def listen(a, b):
+        if a < 3:  # heard with the lead-in: the repeat is dropped again and both edges echo
+            return [*speak((a, "Today"), word=0.02), *[w for w in first if w["start"] >= a],
+                    last[0], *speak((b - 0.05, "I"), word=0.05)]
+        return [w for w in middle if a <= w["start"] and w["end"] <= b]
+
+    ws, repaired = cli.repair_gaps([*first, *last], listen, db, thr, 12)
+    assert [w["word"] for w in ws] == line.split() * 3
+    assert repaired == 1
+
+
+def test_a_cough_in_a_gap_adds_no_words():
+    ws = speak((0, "one two"), (4, "three four"))
+    db, thr = loudness([*ws, *speak((2, "cough cough"))], 6)
+
+    def listen(a, b):
+        return [w for w in ws if a <= w["start"] and w["end"] <= b]
+
+    assert cli.repair_gaps(ws, listen, db, thr, 6) == (ws, 0)
